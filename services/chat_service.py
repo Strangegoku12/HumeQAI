@@ -1,234 +1,239 @@
 
-
 from pathlib import Path
 
-from backend.services.embedding_service import EmbeddingService
 import chromadb
 from groq import Groq
 
-from langchain_huggingface import HuggingFaceEmbeddings
-
+from backend.services.embedding_service import EmbeddingService
 from backend.services.load_pdf_service import LoadPDFService
 from backend.services.chunking_service import ChunkingService
 
 from backend.core.config import (
     GROQ_API_KEY,
-    GROQ_MODEL,
-    EMBEDDING_MODEL
+    GROQ_MODEL
 )
 
 
-# ==========================================
-# 1. BASE DIRECTORY
-# ==========================================
+class ChatService:
 
-BASE_DIR = Path(__file__).resolve().parent
+    def __init__(self):
 
+        # ==========================================
+        # 1. BASE DIRECTORY
+        # ==========================================
 
-# ==========================================
-# 2. LOAD ALL PDF DOCUMENTS
-# ==========================================
+        self.BASE_DIR = Path(__file__).resolve().parent
 
-pdf_service = LoadPDFService()
+        # ==========================================
+        # 2. LOAD ALL PDF DOCUMENTS
+        # ==========================================
 
-all_documents = pdf_service.load_pdfs()
+        self.pdf_service = LoadPDFService()
 
+        self.all_documents = self.pdf_service.load_pdfs()
 
-# ==========================================
-# 3. CHUNK ALL PDF DOCUMENTS
-# ==========================================
+        # ==========================================
+        # 3. CHUNK ALL PDF DOCUMENTS
+        # ==========================================
 
-chunking_service = ChunkingService()
+        self.chunking_service = ChunkingService()
 
-all_chunks, all_metadata, all_ids = (
-    chunking_service.split_text(all_documents)
-)
-
-if not all_chunks:
-    raise ValueError("No chunks generated from PDF documents.")
-
-
-# ==========================================
-# 4. CREATE EMBEDDINGS
-# ==========================================
-
-embedding_service = EmbeddingService()
-embeddings = embedding_service.embed_documents(all_chunks)
-
-
-# ==========================================
-# 5. CONNECT TO CHROMADB
-# ==========================================
-
-client = chromadb.PersistentClient(
-    path=str(BASE_DIR / "vector_db")
-)
-
-collection = client.get_or_create_collection(
-    name="leave_policy"
-)
-
-
-# ==========================================
-# 6. STORE ALL PDF CHUNKS
-# ==========================================
-
-existing_ids = collection.get()["ids"]
-
-if existing_ids:
-    collection.delete(ids=existing_ids)
-
-collection.upsert(
-    ids=all_ids,
-    documents=all_chunks,
-    embeddings=embeddings,
-    metadatas=all_metadata
-)
-
-print("All PDF documents stored in ChromaDB.")
-
-
-# ==========================================
-# 7. USER QUESTION
-# ==========================================
-
-user_question = input(
-    "Enter your question about company policies: "
-).strip()
-
-if not user_question:
-    raise ValueError("Question cannot be empty.")
-
-if len(user_question) > 500:
-    raise ValueError(
-        "Question is too long. Limit to 500 characters."
-    )
-
-
-# ==========================================
-# 8. INPUT GUARDRAILS
-# ==========================================
-
-implemented_questions = [
-    "what is scavengers",
-    "doremon"
-]
-
-question_lower = user_question.lower()
-
-for question in implemented_questions:
-
-    if question in question_lower:
-
-        raise ValueError(
-            "This question is not implemented yet."
+        (
+            self.all_chunks,
+            self.all_metadata,
+            self.all_ids
+        ) = self.chunking_service.split_text(
+            self.all_documents
         )
 
+        if not self.all_chunks:
+            raise ValueError(
+                "No chunks generated from PDF documents."
+            )
 
-# ==========================================
-# 9. CREATE QUESTION EMBEDDING
-# ==========================================
+        # ==========================================
+        # 4. CREATE EMBEDDINGS
+        # ==========================================
 
-question_embedding=embedding_service.embed_query(user_question)
+        self.embedding_service = EmbeddingService()
 
-# ==========================================
-# 10. RETRIEVE RELEVANT CHUNKS
-# ==========================================
+        self.embeddings = self.embedding_service.embed_documents(
+            self.all_chunks
+        )
 
-if collection.count() == 0:
-    raise ValueError("No documents available in ChromaDB.")
+        # ==========================================
+        # 5. CONNECT TO CHROMADB
+        # ==========================================
 
-results = collection.query(
-    query_embeddings=[question_embedding],
-    n_results=min(5, collection.count()),
-    include=[
-        "documents",
-        "distances",
-        "metadatas"
-    ]
-)
+        self.client = chromadb.PersistentClient(
+            path=str(self.BASE_DIR / "vector_db")
+        )
 
-retrieved_chunks = results["documents"][0]
+        self.collection = self.client.get_or_create_collection(
+            name="leave_policy"
+        )
 
-distances = results["distances"][0]
+        # ==========================================
+        # 6. STORE ALL PDF CHUNKS
+        # ==========================================
 
-metadatas = results["metadatas"][0]
+        existing_ids = self.collection.get()["ids"]
 
+        if existing_ids:
+            self.collection.delete(
+                ids=existing_ids
+            )
 
-MAX_DISTANCE = 1.0
+        self.collection.upsert(
+            ids=self.all_ids,
+            documents=self.all_chunks,
+            embeddings=self.embeddings,
+            metadatas=self.all_metadata
+        )
 
-relevant_chunks = []
+        print("All PDF documents stored in ChromaDB.")
 
-for chunk, distance, metadata in zip(
-    retrieved_chunks,
-    distances,
-    metadatas
-):
+        # ==========================================
+        # 7. CONNECT TO GROQ
+        # ==========================================
 
-    print(
-        f"Source: {metadata['source']} | "
-        f"Distance: {distance:.4f}"
-    )
+        if not GROQ_API_KEY:
+            raise ValueError(
+                "GROQ_API_KEY is missing."
+            )
 
-    if distance <= MAX_DISTANCE:
+        self.groq_client = Groq(
+            api_key=GROQ_API_KEY
+        )
 
-        relevant_chunks.append({
-            "text": chunk,
-            "source": metadata["source"]
-        })
+    # ==========================================
+    # 8. CHAT METHOD
+    # ==========================================
 
+    def chat(self, user_question):
 
-# ==========================================
-# 11. RETRIEVAL GUARDRAIL
-# ==========================================
+        # ==========================================
+        # 9. VALIDATE QUESTION
+        # ==========================================
 
-if not relevant_chunks:
+        user_question = user_question.strip()
 
-    print(
-        "I don't know based on the provided document."
-    )
+        if not user_question:
+            raise ValueError(
+                "Question cannot be empty."
+            )
 
-    raise SystemExit
+        if len(user_question) > 500:
+            raise ValueError(
+                "Question is too long. Limit to 500 characters."
+            )
 
-print("Retrieved chunks:", len(relevant_chunks))
+        # ==========================================
+        # 10. INPUT GUARDRAILS
+        # ==========================================
 
+        implemented_questions = [
+            "what is scavengers",
+            "doremon"
+        ]
 
-# ==========================================
-# 12. PREPARE CONTEXT FROM ALL PDFS
-# ==========================================
+        question_lower = user_question.lower()
 
-context_parts = []
+        for question in implemented_questions:
 
-for item in relevant_chunks:
+            if question in question_lower:
+                raise ValueError(
+                    "This question is not implemented yet."
+                )
 
-    context_parts.append(
-        f"Source document: {item['source']}\n"
-        f"Content: {item['text']}"
-    )
+        # ==========================================
+        # 11. CREATE QUESTION EMBEDDING
+        # ==========================================
 
-context = "\n\n".join(context_parts)
+        question_embedding = self.embedding_service.embed_query(
+            user_question
+        )
 
+        # ==========================================
+        # 12. RETRIEVE RELEVANT CHUNKS
+        # ==========================================
 
-# ==========================================
-# 13. CONNECT TO GROQ
-# ==========================================
+        if self.collection.count() == 0:
+            raise ValueError(
+                "No documents available in ChromaDB."
+            )
 
-if not GROQ_API_KEY:
+        results = self.collection.query(
+            query_embeddings=[question_embedding],
+            n_results=min(5, self.collection.count()),
+            include=[
+                "documents",
+                "distances",
+                "metadatas"
+            ]
+        )
 
-    raise ValueError(
-        "GROQ_API_KEY is missing. Set it in your environment."
-    )
+        retrieved_chunks = results["documents"][0]
+        distances = results["distances"][0]
+        metadatas = results["metadatas"][0]
 
-groq_client = Groq(
-    api_key=GROQ_API_KEY
-)
+        MAX_DISTANCE = 1.0
 
+        relevant_chunks = []
 
-# ==========================================
-# 14. CREATE PROMPT
-# ==========================================
+        for chunk, distance, metadata in zip(
+            retrieved_chunks,
+            distances,
+            metadatas
+        ):
 
-prompt = f"""
+            print(
+                f"Source: {metadata['source']} | "
+                f"Distance: {distance:.4f}"
+            )
+
+            if distance <= MAX_DISTANCE:
+
+                relevant_chunks.append({
+                    "text": chunk,
+                    "source": metadata["source"]
+                })
+
+        # ==========================================
+        # 13. RETRIEVAL GUARDRAIL
+        # ==========================================
+
+        if not relevant_chunks:
+
+            return (
+                "I don't know based on the provided document."
+            )
+
+        print(
+            "Retrieved chunks:",
+            len(relevant_chunks)
+        )
+
+        # ==========================================
+        # 14. PREPARE CONTEXT FROM ALL PDFS
+        # ==========================================
+
+        context_parts = []
+
+        for item in relevant_chunks:
+
+            context_parts.append(
+                f"Source document: {item['source']}\n"
+                f"Content: {item['text']}"
+            )
+
+        context = "\n\n".join(context_parts)
+
+        # ==========================================
+        # 15. CREATE PROMPT
+        # ==========================================
+
+        prompt = f"""
 You are HumaQ AI, a helpful company HR policy assistant.
 
 Answer employee questions using the provided company
@@ -264,31 +269,32 @@ Question:
 Answer:
 """
 
+        # ==========================================
+        # 16. SEND TO GROQ LLM
+        # ==========================================
+
+        response = self.groq_client.chat.completions.create(
+            model=GROQ_MODEL,
+            messages=[
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ],
+            temperature=0
+        )
+
+        # ==========================================
+        # 17. FINAL ANSWER
+        # ==========================================
+
+        answer = response.choices[0].message.content
+
+        return answer
+
 
 # ==========================================
-# 15. SEND TO GROQ LLM
+# 18. CREATE SERVICE OBJECT
 # ==========================================
 
-response = groq_client.chat.completions.create(
-    model=GROQ_MODEL,
-    messages=[
-        {
-            "role": "user",
-            "content": prompt
-        }
-    ],
-    temperature=0
-)
-
-
-# ==========================================
-# 16. FINAL ANSWER
-# ==========================================
-
-answer = response.choices[0].message.content
-
-print("\n==============================")
-print("HumaQ AI - FINAL ANSWER")
-print("==============================")
-
-print(answer)
+chat_service = ChatService()

@@ -11,3 +11,4 @@ class EmbeddingService:
         return embeddings
     def embed_query(self,embed_questions):
         return self.model.embed_query(embed_questions)
+embedding_service = EmbeddingService()
