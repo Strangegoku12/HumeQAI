@@ -45,7 +45,7 @@ class LoadPDFService:
                 "text": document
             })
 
-            print(f"Loaded: {pdf_path.name}")
+            print(f"Loaded: {pdf_path.names}")
 
         if not all_documents:
             raise ValueError(
